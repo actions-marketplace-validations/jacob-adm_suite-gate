@@ -43,13 +43,15 @@ One tool's result in the shared format (`git surface --audit-json`, first lines)
   | Tool | Minimum | Install |
   | --- | --- | --- |
   | git-surface | 0.4.0 | `pip install git-surface` |
-  | trust-path | 0.8.1 | `pip install trust-path` |
+  | trust-path | 0.8.1 (0.9.0 for `--forge`) | `pip install trust-path` |
   | release-drift | 0.7.0 | `pip install release-drift` |
   | git-overlap | 0.7.0 | `pip install git-overlap` |
   | pr-merge-audit | 2.3.0 | `pip install pr-merge-audit` |
   | glassbox | 0.6.0 | `brew install jacob-adm/tap/glassbox`, or a [release](https://github.com/jacob-adm/glassbox/releases) |
 
   The gate uses the first four. The MCP server offers each tool that is installed.
+  `pip install "suite-gate[all]"` installs the five Python tools at the versions this release is
+  tested with (see [Install](#install)); glassbox is installed separately.
 
 ## Install
 
@@ -57,6 +59,13 @@ From PyPI:
 
 ```
 pip install suite-gate
+```
+
+With the five Python audit tools, pinned to the versions this release is tested with
+(git-surface, trust-path, release-drift, git-overlap and pr-merge-audit):
+
+```
+pip install "suite-gate[all]"
 ```
 
 From a clone:
@@ -74,7 +83,7 @@ suite-gate --version
 ```
 
 ```text
-suite-gate 0.1.0
+suite-gate 0.6.1
 ```
 
 Without installing, it also runs from a clone as `python3 -m suite_gate`.
@@ -90,20 +99,21 @@ Without installing, it also runs from a clone as `python3 -m suite_gate`.
    against the other branches. A check that does not apply is listed as skipped, with the reason.
 3. **Run each tool with `--audit-json`.** Every result is checked against the format before it is
    used: a tool that is missing, too old, or prints an invalid object is an error, never a pass.
-4. **Decide.** `fail` if a finding has a severity the rules fail on (`high` by default); else
+4. **Decide.** `fail` if a finding has a severity the rules fail on (`high` by default) and its
+   rule is not one the rules downgrade to a warning; else
    `error` if a check could not run; else `warn` if a finding has a warn severity (`medium`,
    `low`); else `pass`. The exit status is 1 for `fail`, 2 for `error` and 0 otherwise.
 5. **Report.** One line per check, then each finding with its path and line. With `--json`, one
    object with the rules' name, version and SHA-256, the commits, and every tool's result,
-   unchanged.
+   unchanged except that trust-path's leaves out the paths already at the merge base.
 
 ## Commands
 
 ```
-suite-gate gate [--repo DIR] [--rules FILE] [--json] BASE REF   one verdict for REF against BASE
-suite-gate mcp [--timeout SECONDS]                              serve the audit tools to an MCP client
-suite-gate session save|check|run [--repo DIR]... [-- COMMAND]  what an agent session left that runs later
-suite-gate validate [FILE]                                      check an audit result object
+suite-gate gate [--repo DIR] [--rules FILE] [--forge FORGE] [--json] BASE REF   one verdict for REF against BASE
+suite-gate mcp [--timeout SECONDS]                                              serve the audit tools to an MCP client
+suite-gate session save|check|run [--repo DIR]... [-- COMMAND]                  what an agent session left that runs later
+suite-gate validate [FILE]                                                      check an audit result object
 ```
 
 See [Gate](https://github.com/jacob-adm/suite-gate/blob/main/docs/gate.md) for every option, the
@@ -144,6 +154,7 @@ claude mcp add suite-gate -- suite-gate mcp
 
 ## Documentation
 
+- [The tools](https://github.com/jacob-adm/suite-gate/blob/main/docs/suite.md): every tool in the suite, what it reports, how to install it, and the pages that test or measure it.
 - [For coding agents](https://github.com/jacob-adm/suite-gate/blob/main/docs/AGENTS.md): how an agent runs suite-gate, reads `--audit-json` and cites the evidence.
 - [Gate](https://github.com/jacob-adm/suite-gate/blob/main/docs/gate.md): the command, the rules file, the verdict and the JSON result.
 - [MCP server](https://github.com/jacob-adm/suite-gate/blob/main/docs/mcp.md): setting it up, the tools, and how results and errors are returned.

@@ -5,7 +5,8 @@ Over stdio (JSON-RPC 2.0, one message per line), each MCP tool runs one installe
 with --audit-json and returns its audit-result/1 object unchanged, after checking it with
 suite_gate.envelope.validate. Nothing is computed or inferred here: an exit status of 1 is a
 result (findings), not a failure. A tool that is missing, too old to print the format, or
-prints an object that does not validate is a tool error, never a guess.
+prints an object that does not validate is a tool error, never a guess. A result too large for
+a client to show is returned as a summary that counts what it leaves out (see summarize).
 """
 import json
 import os
@@ -13,9 +14,16 @@ import shutil
 import subprocess
 
 from . import __version__
-from .envelope import validate
+from .envelope import SEVERITIES, validate
 
 PROTOCOL_VERSION = "2025-06-18"
+
+SUMMARY_FORMAT = "suite-gate-summary/1"
+# Characters of JSON text in one result. Clients cap a tool result; Claude Code's default is
+# 25,000 tokens, which is above this for JSON.
+RESULT_LIMIT = 50000
+# Entries kept of a gate result's changed and ignored lists in a summary.
+LIST_LIMIT = 100
 
 # Each audit tool's PyPI or release name and the first version with --audit-json.
 MINIMUM = {
@@ -181,11 +189,21 @@ def _git_pairmerge(r, args):
     return r.audit("git-overlap", argv, data, cwd=repo)
 
 
+def _forge(args):
+    """The optional forge argument: github (the default), gitea or forgejo."""
+    forge = args.get("forge", "github")
+    if forge not in ("github", "gitea", "forgejo"):
+        raise ToolError("argument forge: one of github, gitea, forgejo")
+    return forge
+
+
 def _trust_path(r, args):
-    directory, ref = _dir(args, "dir"), _text(args, "ref", required=False)
+    directory, ref, forge = _dir(args, "dir"), _text(args, "ref", required=False), _forge(args)
     argv = [r.exe("trust-path", "trust-path"), "--audit-json"]
     if ref:
         argv += ["--ref", ref]
+    if forge != "github":
+        argv += ["--forge", forge]
     return r.audit("trust-path", argv + ["--", directory])
 
 
@@ -233,9 +251,9 @@ def _glassbox_persist(r, args):
 
 def _gate(r, args):
     from . import gate
-    repo, base, ref = _dir(args, "repo"), _text(args, "base"), _text(args, "ref")
+    repo, base, ref, forge = _dir(args, "repo"), _text(args, "base"), _text(args, "ref"), _forge(args)
     try:
-        return gate.gate(repo, base, ref, runner=r)
+        return gate.gate(repo, base, ref, runner=r, forge=forge)
     except gate.GateError as exc:
         raise ToolError(str(exc))
 
@@ -244,10 +262,18 @@ def _s(description):
     return {"type": "string", "description": description}
 
 
+FULL = {"type": "boolean", "description": "Return every finding, however large the result is "
+                                          "(default false: a large result is summarized)"}
+
+
 def _schema(props, required):
-    return {"type": "object", "properties": props, "required": required,
+    return {"type": "object", "properties": dict(props, full=FULL), "required": required,
             "additionalProperties": False}
 
+
+FORGE = {"type": "string", "enum": ["github", "gitea", "forgejo"],
+         "description": "Whose workflow rules trust-path applies (default github; gitea and "
+                        "forgejo need trust-path 0.9.0 or later)"}
 
 REFS = {"type": "array", "items": {"type": "string"}, "minItems": 1,
         "description": "Branch, tag or commit names to check"}
@@ -258,9 +284,11 @@ TOOLS = {
         "suite-gate: one verdict (pass, warn, fail or error) for ref against base, from the "
         "built-in rules: git-surface always, trust-path when workflows changed, release-drift "
         "for each changed lockfile (queries registries), git-overlap against the other local "
-        "branches. Returns every tool's audit result with its evidence.",
+        "branches. Returns every tool's audit result with its evidence; a large result is "
+        "summarized unless full is true.",
         _schema({"repo": _s("Repository directory"), "base": _s("Base branch, e.g. main"),
-                 "ref": _s("Branch to judge")}, ["repo", "base", "ref"]), True, _gate),
+                 "ref": _s("Branch to judge"), "forge": FORGE}, ["repo", "base", "ref"]),
+        True, _gate),
     "git_surface": (
         "git-surface: what each ref changes, since its merge base with base, that runs or is "
         "trusted (CI, hooks, agent files, install scripts, dependencies, hidden text).",
@@ -281,10 +309,11 @@ TOOLS = {
                  "onto": _s("Base both refs land on")}, ["repo", "pairs"]), False, _git_pairmerge),
     "trust_path": (
         "trust-path: paths by which untrusted input reaches a secret, write permission, OIDC "
-        "token, environment or AI agent action in GitHub Actions workflows.",
+        "token, environment or AI agent action in GitHub Actions workflows (Gitea and Forgejo "
+        "with forge).",
         _schema({"dir": _s("Repository directory"),
-                 "ref": _s("Read the workflows from git at this ref instead of the files")},
-                ["dir"]), False, _trust_path),
+                 "ref": _s("Read the workflows from git at this ref instead of the files"),
+                 "forge": FORGE}, ["dir"]), False, _trust_path),
     "release_drift_diff": (
         "release-drift: what a new release artifact adds over an old one (install scripts, "
         "start-up hooks, native code, new dependencies, URL hosts, encoded strings).",
@@ -356,6 +385,55 @@ def tools():
     return out
 
 
+def summarize(value, limit=RESULT_LIMIT):
+    """VALUE, or a summary of it when its JSON text is longer than LIMIT characters.
+
+    The summary counts every finding by check, rule and severity. Its result is VALUE with fewer
+    findings: none of severity info, and the others, most severe first, as long as they fit.
+    Each finding kept is unchanged, and left_out says how many were not kept.
+    """
+    size = len(dumps(value))
+    if size <= limit:
+        return value
+    result = json.loads(dumps(value))
+    if "checks" in result:
+        audits = [(check, check["result"]) for check in result["checks"] if "result" in check]
+    else:
+        audits = [({}, result)]
+    counts, found, left_out = {}, [], {}
+    for check, audit in audits:
+        for index, finding in enumerate(audit["findings"]):
+            severity = finding["severity"]
+            key = (audit["tool"]["name"], check.get("path", ""), finding["rule"], severity)
+            counts[key] = counts.get(key, 0) + 1
+            left_out[severity] = left_out.get(severity, 0) + 1
+            if severity != "info":
+                found.append((SEVERITIES.index(severity), len(found), audit, finding))
+        audit["findings"] = []
+    for name in ("changed", "ignored"):
+        if len(result.get(name, ())) > LIST_LIMIT:
+            left_out[name] = len(result[name]) - LIST_LIMIT
+            result[name] = result[name][:LIST_LIMIT]
+    rows = []
+    for (tool, path, rule, severity), count in sorted(
+            counts.items(), key=lambda item: (SEVERITIES.index(item[0][3]), item[0])):
+        row = {"tool": tool, "rule": rule, "severity": severity, "count": count}
+        rows.append(dict(row, path=path) if path else row)
+    summary = {"format": SUMMARY_FORMAT, "size": size, "limit": limit, "counts": rows,
+               "left_out": left_out, "result": result,
+               "note": "The full result has %d characters. Findings of severity info are only "
+                       "counted. Call again with full true for every finding." % size}
+    room = limit - len(dumps(summary))
+    for rank, _, audit, finding in sorted(found, key=lambda item: item[:2]):
+        need = len(dumps(finding)) + 1
+        if need <= room:
+            room -= need
+            audit["findings"].append(finding)
+            left_out[SEVERITIES[rank]] -= 1
+    summary["left_out"] = {name: count for name, count in left_out.items() if count}
+    return summary
+
+
 def call(runner, name, args):
     """Run one tool; raises ToolError for anything that is not a valid audit result."""
     if not isinstance(args, dict):
@@ -373,7 +451,11 @@ def call(runner, name, args):
     extra = sorted(set(args) - allowed)
     if extra:
         raise ToolError("unknown argument: %s" % ", ".join(extra))
-    return TOOLS[name][3](runner, args)
+    full = args.get("full", False)
+    if not isinstance(full, bool):
+        raise ToolError("argument full: true or false")
+    value = TOOLS[name][3](runner, {k: v for k, v in args.items() if k != "full"})
+    return value if full else summarize(value)
 
 
 def dumps(value):
@@ -391,7 +473,10 @@ def handle(runner, msg):
                   "serverInfo": {"name": "suite-gate", "version": __version__},
                   "instructions": "Each tool runs one installed audit tool with --audit-json and "
                                   "returns its audit-result/1 object. exit 1 means findings, not "
-                                  "a failure. Cite rule, path, line and commit from evidence."}
+                                  "a failure. Cite rule, path, line and commit from evidence. "
+                                  "A result too large to show has format suite-gate-summary/1: "
+                                  "counts covers every finding, and left_out says what is not "
+                                  "listed."}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

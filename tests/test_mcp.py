@@ -17,8 +17,8 @@ from tests import session_fixture
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures" / "mcp"
 # The released versions the recording was made with (requirements-test.txt).
-PINNED = {"git-surface": "0.4.0", "trust-path": "0.8.1", "release-drift": "0.7.0",
-          "git-overlap": "0.7.0", "pr-merge-audit": "2.3.0"}
+PINNED = {"git-surface": "0.5.0", "trust-path": "0.11.0", "release-drift": "0.8.0",
+          "git-overlap": "0.8.0", "pr-merge-audit": "2.3.0"}
 
 
 def installed():
@@ -130,6 +130,80 @@ class Glassbox(unittest.TestCase):
         self.assertEqual(validate(doc), [])
         zshrc = [f for f in doc["findings"] if f["evidence"]["path"] == "~/.zshrc"]
         self.assertEqual((zshrc[0]["rule"], zshrc[0]["severity"]), ("glassbox.persist.added", "high"))
+
+
+def finding(severity, i, text="m"):
+    return {"rule": "release-drift.%s.added" % ("file" if severity == "info" else "blob"),
+            "severity": severity, "message": "%s %d" % (text, i), "evidence": {"path": "f%d" % i},
+            "record": {"n": i}}
+
+
+def audit(findings):
+    return {"format": "audit-result/1", "tool": {"name": "release-drift", "version": "0.7.0"},
+            "target": {"kind": "artifact", "name": "x"}, "findings": findings, "errors": [],
+            "exit": 1 if any(f["severity"] != "info" for f in findings) else 0}
+
+
+class Summary(unittest.TestCase):
+    """A result too large for a client is summarized; nothing is dropped without a count."""
+
+    def test_a_result_within_the_limit_is_returned_as_it_is(self):
+        doc = audit([finding("info", 1), finding("medium", 2)])
+        size = len(mcp.dumps(doc))
+        self.assertIs(mcp.summarize(doc, size), doc)
+        self.assertEqual(mcp.summarize(doc, size - 1)["format"], "suite-gate-summary/1")
+
+    def test_info_is_counted_and_every_other_finding_is_kept_unchanged(self):
+        kept = [finding("medium", i) for i in range(20)] + [finding("high", 99)]
+        doc = audit([finding("info", i) for i in range(2000)] + kept)
+        before = mcp.dumps(doc)
+        out = mcp.summarize(doc)
+        self.assertEqual(mcp.dumps(doc), before)
+        self.assertLessEqual(len(mcp.dumps(out)), mcp.RESULT_LIMIT)
+        self.assertEqual(out["result"]["findings"], [kept[-1]] + kept[:-1])
+        self.assertEqual(out["left_out"], {"info": 2000})
+        self.assertEqual([(r["severity"], r["count"]) for r in out["counts"]],
+                         [("high", 1), ("medium", 20), ("info", 2000)])
+        self.assertEqual((out["size"], out["result"]["exit"]), (len(before), 1))
+
+    def test_most_severe_first_when_they_do_not_all_fit(self):
+        doc = audit([finding("medium", i) for i in range(1000)]
+                    + [finding("high", i) for i in range(50)]
+                    + [finding("high", 50, "x" * mcp.RESULT_LIMIT)])
+        out = mcp.summarize(doc)
+        self.assertLessEqual(len(mcp.dumps(out)), mcp.RESULT_LIMIT)
+        kept = [f["severity"] for f in out["result"]["findings"]]
+        self.assertEqual(kept.count("high"), 50)
+        self.assertEqual(kept, sorted(kept))
+        # The one that is larger than the limit is counted as left out, not cut short.
+        self.assertEqual(out["left_out"], {"high": 1, "medium": 1000 - kept.count("medium")})
+
+    def test_gate_result_keeps_its_verdict_and_names_each_check(self):
+        checks = [{"tool": "release-drift", "path": p, "status": "ran", "reason": "changed",
+                   "result": audit([finding("info", i) for i in range(400)] + [finding("medium", 1)])}
+                  for p in ("a/package-lock.json", "b/package-lock.json")]
+        checks.append({"tool": "git-overlap", "status": "skipped", "reason": "no other branch"})
+        doc = {"format": "gate-result/1", "verdict": "warn", "exit": 0, "checks": checks,
+               "changed": ["f%d" % i for i in range(150)], "ignored": []}
+        out = mcp.summarize(doc)
+        self.assertEqual((out["result"]["verdict"], out["result"]["exit"]), ("warn", 0))
+        self.assertEqual([len(c["result"]["findings"]) for c in out["result"]["checks"][:2]], [1, 1])
+        self.assertEqual(out["result"]["checks"][2], checks[2])
+        self.assertEqual({r["path"] for r in out["counts"]},
+                         {"a/package-lock.json", "b/package-lock.json"})
+        self.assertEqual(out["left_out"], {"changed": 50, "info": 800})
+
+    def test_full_returns_everything(self):
+        doc = audit([finding("info", i) for i in range(2000)])
+        seen = []
+        description, schema, network, _ = mcp.TOOLS["trust_path"]
+        mcp.TOOLS["trust_path"] = (description, schema, network, lambda r, a: seen.append(a) or doc)
+        self.addCleanup(mcp.TOOLS.__setitem__, "trust_path", (description, schema, network, _))
+        self.assertEqual(mcp.call(None, "trust_path", {"dir": ".", "full": True}), doc)
+        self.assertEqual(mcp.call(None, "trust_path", {"dir": "."})["left_out"], {"info": 2000})
+        self.assertEqual(seen, [{"dir": "."}, {"dir": "."}])
+        with self.assertRaises(mcp.ToolError):
+            mcp.call(None, "trust_path", {"dir": ".", "full": "yes"})
 
 
 class Rules(unittest.TestCase):

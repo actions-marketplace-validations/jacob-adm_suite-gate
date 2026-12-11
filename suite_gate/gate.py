@@ -3,7 +3,8 @@
 
 The rules file says which audit tool runs when, and which severities fail or warn. The verdict
 follows a fixed precedence (fail, then error, then warn, then pass); no model takes part. Each
-tool's audit result is kept unchanged in the gate result, so every finding keeps its evidence.
+tool's audit result is kept in the gate result, so every finding keeps its evidence; trust-path's
+leaves out the paths already at the merge base.
 """
 import hashlib
 import json
@@ -53,7 +54,8 @@ def load_rules(path=None):
         raise GateError("cannot read rules %s: %s" % (path, exc))
     if not isinstance(rules, dict):
         raise GateError("rules: not an object")
-    extra = sorted(set(rules) - {"format", "name", "version", "checks", "verdict"})
+    extra = sorted(set(rules) - {"format", "name", "version", "checks", "verdict", "ignore_paths",
+                                   "warn_rules"})
     if extra:
         raise GateError("rules: unknown key %s" % extra[0])
     if rules.get("format") != RULES_FORMAT:
@@ -79,6 +81,11 @@ def load_rules(path=None):
         if "others" in check and (not isinstance(check["others"], str)
                                   or not check["others"].startswith("refs/")):
             raise GateError("%s.others: a ref prefix such as refs/heads/" % where)
+    if "ignore_paths" in rules:
+        _patterns(rules["ignore_paths"], "rules.ignore_paths")
+    if "warn_rules" in rules and (not isinstance(rules["warn_rules"], list) or not all(
+            isinstance(r, str) and r for r in rules["warn_rules"])):
+        raise GateError("rules.warn_rules: a list of rule ids such as git-surface.ci")
     verdict = rules.get("verdict")
     if not isinstance(verdict, dict) or set(verdict) != {"fail", "warn"}:
         raise GateError("rules.verdict: an object with fail and warn")
@@ -158,9 +165,36 @@ def _trust(runner, ctx, check):
         return [_entry("trust-path", "no changed path matches %s" % ", ".join(
             check["when_changed"]))]
     reason = "changed: %s" % ", ".join(hits) if patterns else "always runs"
-    return [_run(runner, "trust-path", reason, lambda: runner.audit(
-        "trust-path", [runner.exe("trust-path", "trust-path"), "--audit-json", "--ref",
-                       ctx["ref_commit"], "--", ctx["repo"]]))]
+    forge = ["--forge", ctx["forge"]] if ctx.get("forge", "github") != "github" else []
+
+    def at(commit):
+        return runner.audit("trust-path", [runner.exe("trust-path", "trust-path"), "--audit-json",
+                                           "--ref", commit] + forge + ["--", ctx["repo"]])
+    try:
+        result = at(ctx["ref_commit"])
+    except ToolError as exc:
+        return [_entry("trust-path", reason, error=str(exc))]
+    try:
+        known = set(_key(f) for f in at(ctx["merge_base"])["findings"])
+    except ToolError as exc:
+        return [_entry("trust-path", reason + "; merge base not read (%s), so every path at REF "
+                       "is reported" % exc, result=result)]
+    return [_entry("trust-path", reason, result=new_paths(result, known))]
+
+
+def _key(finding):
+    """A trust-path finding's record, which names no commit, as a comparable value."""
+    return json.dumps(finding.get("record"), sort_keys=True)
+
+
+def new_paths(result, known):
+    """RESULT without the findings whose record is in KNOWN (the merge base's), with its exit
+    status following what is left: 0 when no finding is left, unless the tool errored."""
+    findings = [f for f in result["findings"] if _key(f) not in known]
+    if len(findings) == len(result["findings"]):
+        return result
+    exit_ = result["exit"] if result["exit"] == 2 else (1 if findings else 0)
+    return dict(result, findings=findings, exit=exit_)
 
 
 def _drift(runner, ctx, check):
@@ -225,22 +259,61 @@ HANDLERS = {"git-surface": _surface, "trust-path": _trust, "release-drift": _dri
 
 # --- verdict ----------------------------------------------------------------------------------
 
+def finding_path(check, finding):
+    """The repository path a finding is about: a lockfile check's lockfile (release-drift's own
+    paths are inside the downloaded package), else the finding's evidence path, else None."""
+    return check.get("path") or finding.get("evidence", {}).get("path")
+
+
+def is_ignored(check, finding, rules):
+    """True when the finding's path matches one of the rules' ignore_paths."""
+    patterns = rules.get("ignore_paths")
+    if not patterns:
+        return False
+    path = finding_path(check, finding)
+    return path is not None and any(re.search(p, path) for p in patterns)
+
+
+def counted(checks, rules):
+    """(check, finding) for every finding that counts toward the verdict."""
+    return [(c, f) for c in checks if "result" in c for f in c["result"]["findings"]
+            if not is_ignored(c, f, rules)]
+
+
+def level(finding, rules):
+    """fail or warn for a finding by its severity, or None if its severity is in neither list.
+    A finding whose rule is in the rules' warn_rules warns instead of failing."""
+    if finding["severity"] in rules["verdict"]["fail"]:
+        return "warn" if finding.get("rule") in rules.get("warn_rules", ()) else "fail"
+    if finding["severity"] in rules["verdict"]["warn"]:
+        return "warn"
+    return None
+
+
 def verdict(checks, rules):
-    """fail if a finding has a fail severity; else error if a check or tool errored; else warn
-    if a finding has a warn severity; else pass."""
-    severities = [f["severity"] for c in checks if "result" in c for f in c["result"]["findings"]]
+    """fail if a counted finding's level is fail; else error if a check or tool errored; else
+    warn if a counted finding's level is warn; else pass. A finding whose path matches the rules'
+    ignore_paths is not counted."""
+    levels = [level(f, rules) for _, f in counted(checks, rules)]
     errored = any(c["status"] == "error" or c.get("result", {}).get("exit") == 2 for c in checks)
-    if any(s in rules["verdict"]["fail"] for s in severities):
+    if "fail" in levels:
         return "fail"
     if errored:
         return "error"
-    if any(s in rules["verdict"]["warn"] for s in severities):
+    if "warn" in levels:
         return "warn"
     return "pass"
 
 
-def gate(repo, base, ref, rules_path=None, runner=None, lockfile_cache=None, exclude=()):
+# Whose workflow rules trust-path applies; github needs no option, so older trust-path still runs.
+FORGES = ("github", "gitea", "forgejo")
+
+
+def gate(repo, base, ref, rules_path=None, runner=None, lockfile_cache=None, exclude=(),
+         forge="github"):
     """Run the gate; return the gate result object. Raises GateError if it cannot start."""
+    if forge not in FORGES:
+        raise GateError("unknown forge %s (one of %s)" % (forge, ", ".join(FORGES)))
     runner = runner or Runner()
     rules, sha256, path = load_rules(rules_path)
     _text({"base": base}, "base")
@@ -251,7 +324,7 @@ def gate(repo, base, ref, rules_path=None, runner=None, lockfile_cache=None, exc
     merge_base, paths = changed(repo, base_commit, ref_commit)
     ctx = {"repo": repo, "base": base, "ref": ref, "ref_commit": ref_commit,
            "merge_base": merge_base, "paths": paths, "lockfile_cache": lockfile_cache,
-           "exclude": exclude}
+           "exclude": exclude, "forge": forge}
     checks = []
     for check in rules["checks"]:
         checks.extend(HANDLERS[check["tool"]](runner, ctx, check))
@@ -263,6 +336,10 @@ def gate(repo, base, ref, rules_path=None, runner=None, lockfile_cache=None, exc
         "merge_base": merge_base,
         "changed": paths,
         "checks": checks,
+        "ignored": [{"tool": c["tool"], "rule": f["rule"], "severity": f["severity"],
+                     "path": finding_path(c, f)}
+                    for c in checks if "result" in c for f in c["result"]["findings"]
+                    if f["severity"] != "info" and is_ignored(c, f, rules)],
     }
     result["verdict"] = verdict(checks, rules)
     result["exit"] = EXIT[result["verdict"]]
@@ -275,10 +352,13 @@ def render(result):
                                                 result["base"]["name"], result["rules"]["name"],
                                                 result["rules"]["version"])]
     findings = []
+    # Findings whose path the rules ignore: kept in the result, left out of the counts here.
+    ignored = {(i["tool"], i["rule"], i["path"]) for i in result.get("ignored", [])}
     for c in result["checks"]:
         what = c["tool"]
         if c["status"] == "ran":
-            found = [f for f in c["result"]["findings"] if f["severity"] != "info"]
+            found = [f for f in c["result"]["findings"] if f["severity"] != "info"
+                     and (c["tool"], f["rule"], finding_path(c, f)) not in ignored]
             counts = {}
             for f in found:
                 counts[f["severity"]] = counts.get(f["severity"], 0) + 1
@@ -291,6 +371,9 @@ def render(result):
             lines.append("  %-14s skipped  %s" % (what, c["reason"]))
         else:
             lines.append("  %-14s error    %s" % (what, c["error"]))
+    if result.get("ignored"):
+        lines.append("  %-14s %d finding(s) whose path matches the rules' ignore_paths"
+                     % ("ignored", len(result["ignored"])))
     order = {s: i for i, s in enumerate(SEVERITIES)}
     for f in sorted(findings, key=lambda f: order[f["severity"]]):
         where = f["evidence"].get("path", "")
