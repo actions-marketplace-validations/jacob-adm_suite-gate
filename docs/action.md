@@ -44,11 +44,25 @@ jobs:
 | --- | --- | --- |
 | `base` | `origin/` and the pull request's base branch | Commit or branch to compare with |
 | `ref` | `HEAD` (the pull request merged into its base, as actions/checkout leaves it) | Commit or branch to judge |
-| `rules` | `ci` | A rules file in the repository, or a built-in name: `ci` (other branches under `origin/`) or `default` (under `refs/heads/`). See [Rules](gate.md#rules) |
+| `rules` | `ci` | A rules file in the repository, read from the base branch, or a built-in name: `ci` (other branches under `origin/`) or `default` (under `refs/heads/`). See [Rules](gate.md#rules) |
 | `lockfile-cache` | none | A directory release-drift reads packages from instead of PyPI and npm |
 | `python-version` | `3.13` | Python the tools run on; set up with actions/setup-python, so later steps of the job see it too |
 
 Each input reaches the gate through an environment variable, never inside a script.
+
+## Rules and pull requests
+
+The rules file is read from the base branch, so a pull request that edits it is still judged by
+the rules it wants to change, and the edit is shown as a warning. The pull request that first adds
+a rules file is judged by the built-in `ci` rules. See
+[Which copy of the rules file is used](gate.md#which-copy-of-the-rules-file-is-used).
+
+The workflow file is not protected this way: on `pull_request`, GitHub runs the workflow as the
+pull request has it, so a pull request can also edit or remove the step that runs this action.
+The gate reports a changed workflow only if it still runs. Make the check required in a branch
+ruleset, so that a removed check blocks the merge. That does not catch a job that keeps its name
+and no longer runs the gate, so have a person review every change under `.github/workflows/`, for
+example with a CODEOWNERS rule.
 
 ## Outputs
 
@@ -82,4 +96,4 @@ The tests run `suite-gate action` as the action's step does, on a clone that loo
 request checkout (every branch under `origin/`, HEAD detached at the pull request), with
 `GITHUB_*` set as Actions sets them. They check the verdict, the exit status, the annotations,
 the job summary, the outputs, that the pull request's own branch is not counted as an overlap,
-a rules file from the repository, and that a shallow checkout is an error.
+a rules file from the repository, that a pull request cannot loosen that file for itself, and that a shallow checkout is an error.
