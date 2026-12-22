@@ -21,7 +21,7 @@ branch's files?) are spread over six tools with six output formats. suite-gate m
 check with one answer, and keeps every finding that led to it.
 
 It decides nothing on its own. The verdict follows fixed rules in a file you can read and
-version, no model takes part, and each finding is the tool's own, unchanged.
+version, taken from the base branch so that a branch cannot loosen them for itself; no model takes part, and each finding is the tool's own, unchanged.
 
 ## Example output
 
@@ -83,7 +83,7 @@ suite-gate --version
 ```
 
 ```text
-suite-gate 0.6.1
+suite-gate 0.7.0
 ```
 
 Without installing, it also runs from a clone as `python3 -m suite_gate`.

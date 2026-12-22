@@ -48,6 +48,10 @@ def annotations(result, rules):
         if check["status"] == "error":
             lines.append("::error title=%s::%s" % (_escape_property(check["tool"] + " did not run"),
                                                      _escape_data(check["error"])))
+    note = result.get("rules_file")
+    if note:
+        lines.append("::warning file=%s,title=suite-gate rules::%s" % (
+            _escape_property(note["path"]), _escape_data(note["message"])))
     return lines
 
 
@@ -84,6 +88,8 @@ def summary(result):
     if result.get("ignored"):
         out += ["", "%d finding(s) whose path matches the rules' `ignore_paths` are not counted; "
                 "they are in the result file." % len(result["ignored"])]
+    if result.get("rules_file"):
+        out += ["", "**Rules:** %s." % _cell(result["rules_file"]["message"])]
     if findings:
         out += ["", "| Severity | Rule | Finding | Evidence |", "| --- | --- | --- | --- |"]
         for f in sorted(findings, key=lambda f: SEVERITY_ORDER[f["severity"]]):
@@ -130,9 +136,9 @@ def main(env=None, out=sys.stdout):
         return fail("the checkout is shallow; check out with fetch-depth: 0 so the merge base "
                     "and the other branches are there")
     try:
-        loaded = gate.load_rules(rules)[0]
-        result = gate.gate(repo, base, ref, rules, mcp.Runner(int(env.get("GATE_TIMEOUT") or 600)),
-                           env.get("GATE_LOCKFILE_CACHE") or None, exclude)
+        result, loaded = gate.run(repo, base, ref, rules,
+                                  mcp.Runner(int(env.get("GATE_TIMEOUT") or 600)),
+                                  env.get("GATE_LOCKFILE_CACHE") or None, exclude, builtin="ci")
     except (gate.GateError, mcp.ToolError, ValueError) as exc:
         return fail(str(exc))
     out.write(gate.render(result))

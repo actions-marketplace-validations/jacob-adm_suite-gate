@@ -37,8 +37,8 @@ The built-in rules ([suite_gate/rules/default.json](../suite_gate/rules/default.
 | --- | --- | --- |
 | git-surface | always | `git surface --audit-json BASE` on REF |
 | trust-path | a changed path matches `^\.github/workflows/`, `^\.gitea/workflows/` or `^\.forgejo/workflows/` | `trust-path --audit-json --ref REF` and the same at the merge base, with `--forge FORGE` when it is given. Only the paths REF adds are kept: a finding whose record is also at the merge base is left out, and the result's `exit` is 0 when none is left. If the merge base cannot be read, every path at REF is kept and the reason says so |
-| release-drift | for each changed lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `uv.lock`, `poetry.lock`, `requirements*.txt`) | `release-drift lockfile --audit-json` on its version at the merge base and at REF; a lockfile added or deleted by REF is skipped, since there is nothing to compare |
-| git-overlap | always, if another branch exists under `refs/heads/` | `git footprint BASE` of REF and every other branch there, then `git overlap --audit-json --with REF` |
+| release-drift | for each changed lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `uv.lock`, `poetry.lock`, `requirements*.txt`) | `release-drift lockfile --audit-json` on its version at the merge base and at REF; a lockfile added or deleted by REF is skipped, since there is nothing to compare. A changed lockfile of a format release-drift does not read, such as `yarn.lock`, `pnpm-lock.yaml` or `Cargo.lock`, is named in the reason of a skipped check |
+| git-overlap | always, if another branch exists under `refs/heads/` | `git footprint BASE` of REF and every other branch there that REF does not already contain, then `git overlap --audit-json --with REF` |
 
 and the verdict: `high` fails; `medium` and `low` warn.
 
@@ -85,6 +85,24 @@ as before.
   remove the rule from the list when it is not. Findings of other rules are unchanged.
 - Any other key, or a value of the wrong shape, is refused before anything runs (exit 2).
 
+### Which copy of the rules file is used
+
+A branch cannot change the rules that judge it. When `--rules FILE` names a file in the
+repository:
+
+| FILE is | Rules used |
+| --- | --- |
+| in BASE's commit | BASE's copy, whatever REF or the working tree has. If REF changes or deletes the file, the gate says so and the verdict is at least `warn` |
+| in REF and not in BASE | the built-in rules (`default`; `ci` in the Action). The gate says so and the verdict is at least `warn` |
+| in neither (untracked) | FILE as it is on disk |
+
+A file outside the repository is read as it is. To try new rules before they are on BASE, keep a
+copy outside the repository and name that copy.
+
+BASE's copy is the one at the tip of BASE, not at the merge base, so a branch started before the
+rules were tightened is judged by the current ones. A symbolic link inside the repository is not
+followed to a file REF has.
+
 Change `name` or `version` when you change the rules: both, and the file's SHA-256, are in every
 gate result, so a verdict always says which rules gave it.
 
@@ -96,7 +114,7 @@ From the findings of every check, in this order:
 | --- | --- | --- |
 | `fail` | a finding has a severity in `verdict.fail` and its rule is not in `warn_rules` | 1 |
 | `error` | otherwise, a check could not run (a tool missing, too old or timed out) or a tool reported an error | 2 |
-| `warn` | otherwise, a finding has a severity in `verdict.warn`, or in `verdict.fail` with its rule in `warn_rules` | 0 |
+| `warn` | otherwise, a finding has a severity in `verdict.warn`, or in `verdict.fail` with its rule in `warn_rules`, or REF's copy of the rules file was not used | 0 |
 | `pass` | otherwise | 0 |
 
 A `fail` stands even when another check errored: what was found is certain. An error without
@@ -113,6 +131,7 @@ With `--json` the gate prints one object:
 | --- | --- |
 | `format` | `gate-result/1` |
 | `rules` | `name`, `version` and `sha256` of the rules file |
+| `rules_file` | only when REF's copy of the rules file was not used: its `path`, what was `used` instead (`base` or `built-in`) and the `message` the report shows |
 | `base`, `ref` | each `name` as given and the full `commit` it named |
 | `merge_base` | the commit the changes are taken from |
 | `changed` | the changed paths, sorted |
