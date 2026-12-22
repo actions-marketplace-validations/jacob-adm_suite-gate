@@ -25,6 +25,9 @@ SEVERITIES = ("high", "medium", "low")
 # The keys each check may have, besides "tool"; a key in brackets is required.
 CHECK_KEYS = {"git-surface": {}, "trust-path": {"when_changed": False},
               "release-drift": {"for_each_changed": True}, "git-overlap": {"others": True}}
+# Lockfiles release-drift does not read. A change to one is named in the skip reason.
+UNREAD_LOCKFILES = ("yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "Cargo.lock", "go.sum",
+                    "Gemfile.lock", "composer.lock", "Pipfile.lock", "pdm.lock")
 EXIT = {"pass": 0, "warn": 0, "fail": 1, "error": 2}
 
 
@@ -49,8 +52,16 @@ def load_rules(path=None):
     try:
         with open(path, "rb") as handle:
             data = handle.read()
+    except OSError as exc:
+        raise GateError("cannot read rules %s: %s" % (path, exc))
+    return parse_rules(data, path) + (path,)
+
+
+def parse_rules(data, path):
+    """Check the bytes of a rules file, named PATH in errors; return (rules, their sha256)."""
+    try:
         rules = json.loads(data.decode("utf-8"))
-    except (OSError, ValueError) as exc:
+    except ValueError as exc:
         raise GateError("cannot read rules %s: %s" % (path, exc))
     if not isinstance(rules, dict):
         raise GateError("rules: not an object")
@@ -94,7 +105,7 @@ def load_rules(path=None):
             raise GateError("rules.verdict.%s: a list of %s" % (key, ", ".join(SEVERITIES)))
     if set(verdict["fail"]) & set(verdict["warn"]):
         raise GateError("rules.verdict: a severity cannot both fail and warn")
-    return rules, hashlib.sha256(data).hexdigest(), path
+    return rules, hashlib.sha256(data).hexdigest()
 
 
 # --- git --------------------------------------------------------------------------------------
@@ -127,6 +138,56 @@ def _blob(repo, commit, path):
     proc = subprocess.run(["git", "-C", repo, "show", "%s:%s" % (commit, path)],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return proc.stdout if proc.returncode == 0 else None
+
+
+def _inside(repo, path):
+    """PATH relative to the top of REPO's working tree, with forward slashes, or None if it is
+    outside. Symbolic links below the top are not followed: a branch can change them."""
+    proc = subprocess.run(["git", "-C", repo, "rev-parse", "--show-toplevel"],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    top = os.fsdecode(proc.stdout).rstrip("\r\n")
+    if proc.returncode != 0 or not top:
+        return None
+    top, path = os.path.realpath(top), os.path.abspath(path)
+    parts, head = [], path
+    found = None
+    while True:
+        if os.path.realpath(head) == top and parts:
+            found = "/".join(reversed(parts))   # keep going: the outermost match wins
+        head, tail = os.path.split(head)
+        if not tail:
+            return found
+        parts.append(tail)
+
+
+def branch_rules(ctx, path, builtin="default"):
+    """The rules to judge REF by: (rules, sha256, note).
+
+    A rules file REF could have changed is never read from the working tree. One that BASE has is
+    read at BASE; one that only REF has is replaced by the BUILTIN rules. A file outside the
+    repository, or in neither commit, is the caller's own and is read as it is. NOTE is None, or
+    says which file was not used as REF has it: {"path", "used", "message"}.
+    """
+    if not path or path in BUILTIN:
+        return load_rules(path or builtin)[:2] + (None,)
+    rel = _inside(ctx["repo"], path)
+    if rel is None:
+        return load_rules(path)[:2] + (None,)
+    at_base = _blob(ctx["repo"], ctx["base_commit"], rel)
+    if at_base is not None:
+        rules, sha256 = parse_rules(at_base, "%s at %s" % (rel, ctx["base"]))
+        note = None
+        if rel in ctx["paths"]:
+            note = {"path": rel, "used": "base", "message": "%s changes the gate's rules file %s; "
+                    "the version at %s was used" % (ctx["ref"], rel, ctx["base"])}
+        return rules, sha256, note
+    # In REF under this name, or reached through a symbolic link to a file REF has.
+    real = _inside(ctx["repo"], os.path.realpath(path))
+    if not any(r and _blob(ctx["repo"], ctx["ref_commit"], r) is not None for r in (rel, real)):
+        return load_rules(path)[:2] + (None,)
+    return load_rules(builtin)[:2] + ({
+        "path": rel, "used": "built-in", "message": "the gate's rules file %s is not at %s; the "
+        "built-in rules %s were used" % (rel, ctx["base"], builtin)},)
 
 
 # --- checks -----------------------------------------------------------------------------------
@@ -200,9 +261,12 @@ def new_paths(result, known):
 def _drift(runner, ctx, check):
     patterns = [re.compile(p) for p in check["for_each_changed"]]
     hits = [p for p in ctx["paths"] if any(r.search(p) for r in patterns)]
-    if not hits:
+    unread = [p for p in ctx["paths"] if p not in hits
+              and p.rsplit("/", 1)[-1] in UNREAD_LOCKFILES]
+    out = [_entry("release-drift", "changed: %s; release-drift does not read this format"
+                  % ", ".join(unread))] if unread else []
+    if not hits and not unread:
         return [_entry("release-drift", "no changed lockfile")]
-    out = []
     for path in hits:
         old, new = _blob(ctx["repo"], ctx["merge_base"], path), _blob(ctx["repo"], ctx["ref_commit"], path)
         if old is None or new is None:
@@ -231,7 +295,9 @@ def _lockfile(runner, ctx, path, old, new):
 
 
 def _overlap(runner, ctx, check):
-    names = _git(ctx["repo"], "for-each-ref", "--format=%(refname:short)", check["others"])
+    # A branch whose tip REF already contains (its own pushed copy, for one) has nothing to collide.
+    names = _git(ctx["repo"], "for-each-ref", "--format=%(refname:short)",
+                 "--no-merged=" + ctx["ref_commit"], check["others"])
     skip = {ctx["ref"], ctx["base"]} | set(ctx.get("exclude", ()))
     others = [n for n in names.decode("utf-8", "surrogateescape").splitlines()
               if n and n not in skip and not n.endswith("/HEAD") and n != "origin"]
@@ -290,17 +356,17 @@ def level(finding, rules):
     return None
 
 
-def verdict(checks, rules):
+def verdict(checks, rules, rules_note=None):
     """fail if a counted finding's level is fail; else error if a check or tool errored; else
-    warn if a counted finding's level is warn; else pass. A finding whose path matches the rules'
-    ignore_paths is not counted."""
+    warn if a counted finding's level is warn or REF's rules file was not used; else pass. A
+    finding whose path matches the rules' ignore_paths is not counted."""
     levels = [level(f, rules) for _, f in counted(checks, rules)]
     errored = any(c["status"] == "error" or c.get("result", {}).get("exit") == 2 for c in checks)
     if "fail" in levels:
         return "fail"
     if errored:
         return "error"
-    if "warn" in levels:
+    if "warn" in levels or rules_note:
         return "warn"
     return "pass"
 
@@ -312,10 +378,16 @@ FORGES = ("github", "gitea", "forgejo")
 def gate(repo, base, ref, rules_path=None, runner=None, lockfile_cache=None, exclude=(),
          forge="github"):
     """Run the gate; return the gate result object. Raises GateError if it cannot start."""
+    return run(repo, base, ref, rules_path, runner, lockfile_cache, exclude, forge)[0]
+
+
+def run(repo, base, ref, rules_path=None, runner=None, lockfile_cache=None, exclude=(),
+        forge="github", builtin="default"):
+    """gate(), returning (the gate result object, the rules it used). BUILTIN names the rules to
+    use when the rules file is only in REF."""
     if forge not in FORGES:
         raise GateError("unknown forge %s (one of %s)" % (forge, ", ".join(FORGES)))
     runner = runner or Runner()
-    rules, sha256, path = load_rules(rules_path)
     _text({"base": base}, "base")
     _text({"ref": ref}, "ref")
     if not os.path.isdir(repo):
@@ -324,7 +396,8 @@ def gate(repo, base, ref, rules_path=None, runner=None, lockfile_cache=None, exc
     merge_base, paths = changed(repo, base_commit, ref_commit)
     ctx = {"repo": repo, "base": base, "ref": ref, "ref_commit": ref_commit,
            "merge_base": merge_base, "paths": paths, "lockfile_cache": lockfile_cache,
-           "exclude": exclude, "forge": forge}
+           "exclude": exclude, "forge": forge, "base_commit": base_commit}
+    rules, sha256, note = branch_rules(ctx, rules_path, builtin)
     checks = []
     for check in rules["checks"]:
         checks.extend(HANDLERS[check["tool"]](runner, ctx, check))
@@ -341,9 +414,11 @@ def gate(repo, base, ref, rules_path=None, runner=None, lockfile_cache=None, exc
                     for c in checks if "result" in c for f in c["result"]["findings"]
                     if f["severity"] != "info" and is_ignored(c, f, rules)],
     }
-    result["verdict"] = verdict(checks, rules)
+    if note:
+        result["rules_file"] = note
+    result["verdict"] = verdict(checks, rules, note)
     result["exit"] = EXIT[result["verdict"]]
-    return result
+    return result, rules
 
 
 def render(result):
@@ -374,6 +449,8 @@ def render(result):
     if result.get("ignored"):
         lines.append("  %-14s %d finding(s) whose path matches the rules' ignore_paths"
                      % ("ignored", len(result["ignored"])))
+    if result.get("rules_file"):
+        lines.append("  %-14s warn     %s" % ("rules", result["rules_file"]["message"]))
     order = {s: i for i, s in enumerate(SEVERITIES)}
     for f in sorted(findings, key=lambda f: order[f["severity"]]):
         where = f["evidence"].get("path", "")
