@@ -1,4 +1,4 @@
-git-surface==0.6.0
+git-surface==0.7.0
 trust-path==0.13.0
-release-drift==0.10.0
+release-drift==0.10.1
 git-overlap==0.8.0
