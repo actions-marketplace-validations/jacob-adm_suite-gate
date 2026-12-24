@@ -12,8 +12,9 @@ import os
 import re
 import subprocess
 import tempfile
+import unicodedata
 
-from .mcp import Runner, ToolError, _text
+from .mcp import Runner, ToolError, _text, printable
 
 FORMAT = "gate-result/1"
 RULES_FORMAT = "gate-rules/1"
@@ -57,11 +58,20 @@ def load_rules(path=None):
     return parse_rules(data, path) + (path,)
 
 
+def _object(pairs):
+    """A JSON object; a key given twice is refused, as a reader of the file may see the first."""
+    keys = [k for k, _ in pairs]
+    for key in keys:
+        if keys.count(key) > 1:
+            raise ValueError("key %s given twice" % json.dumps(key))
+    return dict(pairs)
+
+
 def parse_rules(data, path):
     """Check the bytes of a rules file, named PATH in errors; return (rules, their sha256)."""
     try:
-        rules = json.loads(data.decode("utf-8"))
-    except ValueError as exc:
+        rules = json.loads(data.decode("utf-8"), object_pairs_hook=_object)
+    except (ValueError, RecursionError) as exc:
         raise GateError("cannot read rules %s: %s" % (path, exc))
     if not isinstance(rules, dict):
         raise GateError("rules: not an object")
@@ -160,6 +170,20 @@ def _inside(repo, path):
         parts.append(tail)
 
 
+def _fold(path):
+    """PATH as a case- and normalization-insensitive file system (macOS, Windows) compares it."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+
+
+def _ref_has(ctx, path):
+    """True if REF has PATH, or a symbolic link or submodule above it, under a name the file
+    system may open as PATH: a checkout of REF could have put the file there."""
+    names = _git(ctx["repo"], "ls-tree", "-r", "-z", "--name-only", "--full-tree",
+                 ctx["ref_commit"]).decode("utf-8", "surrogateescape").split("\0")
+    want = _fold(path)
+    return any(want == n or want.startswith(n + "/") for n in (_fold(n) for n in names if n))
+
+
 def branch_rules(ctx, path, builtin="default"):
     """The rules to judge REF by: (rules, sha256, note).
 
@@ -181,9 +205,10 @@ def branch_rules(ctx, path, builtin="default"):
             note = {"path": rel, "used": "base", "message": "%s changes the gate's rules file %s; "
                     "the version at %s was used" % (ctx["ref"], rel, ctx["base"])}
         return rules, sha256, note
-    # In REF under this name, or reached through a symbolic link to a file REF has.
+    # In REF under this name or one the file system opens as it, below a link or submodule REF
+    # has, or reached through a symbolic link to a file REF has.
     real = _inside(ctx["repo"], os.path.realpath(path))
-    if not any(r and _blob(ctx["repo"], ctx["ref_commit"], r) is not None for r in (rel, real)):
+    if not any(r and _ref_has(ctx, r) for r in (rel, real)):
         return load_rules(path)[:2] + (None,)
     return load_rules(builtin)[:2] + ({
         "path": rel, "used": "built-in", "message": "the gate's rules file %s is not at %s; the "
@@ -458,4 +483,4 @@ def render(result):
             where += ":%d" % f["evidence"]["line"]
         lines.append("%-6s %s  %s%s" % (f["severity"], f["rule"], f["message"],
                                         "  [%s]" % where if where else ""))
-    return "\n".join(lines) + "\n"
+    return "\n".join(printable(line) for line in lines) + "\n"

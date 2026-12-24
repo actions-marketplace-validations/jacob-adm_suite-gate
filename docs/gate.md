@@ -23,6 +23,9 @@ high   git-surface.ci  ci modifies CI file .github/workflows/ci.yml  [.github/wo
 
 The first line is the verdict. Then one line per check: whether it ran, was skipped or failed
 to run, and why. Then each finding above `info`, most severe first, with its path and line.
+A control character in a path, ref name or message (a line break, an escape sequence, a
+bidirectional override) is shown as an escape such as `\n` or `\x1b`, so text from a branch
+cannot add a line of its own to the report or the CI log.
 
 <p align="center"><img src="diagrams/gate.svg" alt="How the gate picks its checks and reaches a verdict"></p>
 
@@ -83,7 +86,8 @@ as before.
   listed and whose severity is in `verdict.fail` warns instead of failing; it still counts and is
   annotated as a warning. Use it for a rule that is too noisy to fail on in your repository, and
   remove the rule from the list when it is not. Findings of other rules are unchanged.
-- Any other key, or a value of the wrong shape, is refused before anything runs (exit 2).
+- Any other key, a key given twice, or a value of the wrong shape, is refused before anything
+  runs (exit 2).
 
 ### Which copy of the rules file is used
 
@@ -101,7 +105,9 @@ copy outside the repository and name that copy.
 
 BASE's copy is the one at the tip of BASE, not at the merge base, so a branch started before the
 rules were tightened is judged by the current ones. A symbolic link inside the repository is not
-followed to a file REF has.
+followed to a file REF has. REF also counts as having FILE when it has it under a name that
+differs only in case or Unicode form (macOS and Windows open one as the other), or has a
+symbolic link or submodule in its place or above it.
 
 Change `name` or `version` when you change the rules: both, and the file's SHA-256, are in every
 gate result, so a verdict always says which rules gave it.

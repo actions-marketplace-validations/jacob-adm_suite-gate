@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import unicodedata
 
 from . import __version__
 from .envelope import SEVERITIES, validate
@@ -51,6 +52,10 @@ def _text(args, key, required=True):
         raise ToolError("argument %s: must not start with '-'" % key)
     if any(ch in value for ch in "\n\r\t\0"):
         raise ToolError("argument %s: must not contain a TAB, line break or NUL" % key)
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ToolError("argument %s: must be valid Unicode text (no lone surrogate)" % key)
     return value
 
 
@@ -91,6 +96,14 @@ def _pairs(args):
     return out
 
 
+def printable(line):
+    """LINE with each control, format or line-separator character (escape sequences, line breaks,
+    bidirectional overrides) written as a Python escape, so text from a branch or a tool cannot
+    start a line of its own, move the cursor or reorder what a terminal or CI log shows."""
+    return "".join(ch.encode("unicode_escape").decode("ascii")
+                   if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in line)
+
+
 # --- running a tool ---------------------------------------------------------------------------
 
 class Runner:
@@ -123,7 +136,7 @@ class Runner:
         code, out, err = self.run(argv, stdin, cwd)
         try:
             doc = json.loads(out.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             doc = None
         if not isinstance(doc, dict):
             detail = err.decode("utf-8", "replace").strip().splitlines()
@@ -463,10 +476,21 @@ def dumps(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def _valid_id(ident):
+    """Whether IDENT is an id JSON-RPC allows and JSON can write: text, a finite number or null."""
+    if isinstance(ident, (int, float)) and not isinstance(ident, bool):
+        return float("-inf") < ident < float("inf")
+    return ident is None or isinstance(ident, str)
+
+
 def handle(runner, msg):
     """The reply to one JSON-RPC message, or None for a notification (no id)."""
-    if not isinstance(msg, dict) or "id" not in msg:
+    if not isinstance(msg, dict):
+        return _error(None, -32600, "not a JSON-RPC message")
+    if "id" not in msg:
         return None
+    if not _valid_id(msg["id"]):
+        return _error(None, -32600, "id: text, a finite number or null is required")
     mid, method = msg["id"], msg.get("method")
     if method == "initialize":
         result = {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}},
@@ -491,22 +515,33 @@ def handle(runner, msg):
         except ToolError as exc:
             result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
     else:
-        return {"jsonrpc": "2.0", "id": mid,
-                "error": {"code": -32601, "message": "method not found: %s" % method}}
+        return _error(mid, -32601, "method not found: %s" % method)
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
+def _error(mid, code, message):
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
+
+
+def answer(runner, line):
+    """The reply to one input line (bytes) as JSON text, or None if it needs none."""
+    try:
+        reply = handle(runner, json.loads(line.decode("utf-8")))
+    except ValueError as exc:
+        reply = _error(None, -32700, "parse error: %s" % exc)
+    return None if reply is None else dumps(reply)
+
+
 def serve(runner, stdin, stdout):
-    """Answer one JSON-RPC message per input line until end of input."""
+    """Answer one JSON-RPC message per line of STDIN, a binary stream, until it ends."""
     for raw in stdin:
         line = raw.strip()
         if not line:
             continue
         try:
-            reply = handle(runner, json.loads(line))
-        except ValueError as exc:
-            reply = {"jsonrpc": "2.0", "id": None,
-                     "error": {"code": -32700, "message": "parse error: %s" % exc}}
+            reply = answer(runner, line)
+        except RecursionError:  # reading the line, or quoting part of it in a reply
+            reply = dumps(_error(None, -32700, "parse error: nested too deeply"))
         if reply is not None:
-            stdout.write(dumps(reply) + "\n")
+            stdout.write(reply + "\n")
             stdout.flush()

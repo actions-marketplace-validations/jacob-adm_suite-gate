@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """The MCP server: a recorded session replayed against the released audit tools, and its rules."""
+import io
 import json
 import os
 import shutil
@@ -269,6 +270,36 @@ class Rules(unittest.TestCase):
         argv[-1] = "print(%r)" % json.dumps(dict(doc, tool={"name": "glassbox", "version": "1"}))
         with self.assertRaises(mcp.ToolError):
             runner.audit("trust-path", argv)
+
+    def test_bad_lines_are_answered_and_the_next_request_still_is(self):
+        """Not UTF-8, nested too deeply, a method nested too deeply to quote, not an object."""
+        nested = b"[" * 100000 + b"]" * 100000
+        lines = [b'{"id": "\xff"}', b"[" * 100000,
+                 b'{"jsonrpc":"2.0","id":1,"method":' + nested + b"}", b"[1]",
+                 b'{"jsonrpc":"2.0","id":2,"method":"ping"}']
+        done = subprocess.run([sys.executable, "-m", "suite_gate", "mcp"],
+                              input=b"\n".join(lines) + b"\n",
+                              env=dict(os.environ, PYTHONPATH=str(ROOT)), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        *bad, last = [json.loads(line) for line in done.stdout.splitlines()]
+        codes = [answer["error"]["code"] for answer in bad]
+        self.assertEqual(codes[:2] + codes[3:], [-32700, -32700, -32600])
+        # A Python that can read and quote the nested method says it does not know it.
+        self.assertIn(codes[2], (-32700, -32601))
+        self.assertEqual(last, {"jsonrpc": "2.0", "id": 2, "result": {}})
+
+    def test_an_id_that_json_cannot_write_is_an_invalid_request(self):
+        """Every reply is strict JSON, and an id that is allowed comes back unchanged."""
+        def refuse(token):
+            self.fail("%s in a reply" % token)
+        ids = ("NaN", "Infinity", "-Infinity", "1e999", "[NaN]", "true", '"a"', "1.5", "null", "2")
+        lines = "".join('{"jsonrpc":"2.0","id":%s,"method":"ping"}\n' % i for i in ids)
+        out = io.StringIO()
+        mcp.serve(mcp.Runner(1), io.BytesIO(lines.encode()), out)
+        answers = [json.loads(line, parse_constant=refuse) for line in out.getvalue().splitlines()]
+        self.assertEqual([(a["id"], a.get("error", {}).get("code")) for a in answers],
+                         [(None, -32600)] * 6 + [("a", None), (1.5, None), (None, None), (2, None)])
 
     def test_timeout_is_a_tool_error(self):
         with self.assertRaises(mcp.ToolError) as ctx:

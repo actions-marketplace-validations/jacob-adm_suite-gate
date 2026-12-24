@@ -4,7 +4,8 @@
 standard input and output: JSON-RPC 2.0, one message per line, protocol version `2025-06-18`.
 Each MCP tool runs one audit tool with `--audit-json` and returns its
 [audit result object](format.md) unchanged, or a [summary](#large-results) of it when it is too
-large for a client to show.
+large for a client to show. A line that is not JSON in UTF-8, or is nested too deeply to read, gets
+a parse error (`-32700`), and the server goes on to the next line.
 
 <p align="center"><img src="diagrams/mcp.svg" alt="An agent calling suite-gate's MCP server"></p>
 
@@ -72,7 +73,7 @@ A call that could not produce such an object is a tool error (`isError` true) wi
 text:
 
 - an argument that is missing, of the wrong type, or unknown, or a value that starts with `-`
-  (it could be read as an option) or holds a TAB, line break or NUL;
+  (it could be read as an option) or holds a TAB, line break, NUL or lone surrogate;
 - a `repo`, `dir` or `home` that is not a directory, or a file argument that is not a file;
 - a tool that is not installed (the message says how to install it), that is too old to print
   the format (it names the minimum version), or that prints an object that does not validate;
