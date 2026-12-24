@@ -14,6 +14,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: jacob-adm/suite-gate@27202dbb4e94a3d6abb9c07ec8a419be1c677fbd # v0.10.0
+      - uses: jacob-adm/suite-gate@de638192c3bc0d50e339f10e166044d3d6f59f19 # v0.11.0
         with:
           rules: .github/suite-gate-rules.json
