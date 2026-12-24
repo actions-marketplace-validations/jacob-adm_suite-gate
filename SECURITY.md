@@ -3,7 +3,9 @@
 suite-gate runs `git` (`rev-parse`, `merge-base`, `diff`, `show`, `for-each-ref`) and the
 installed audit tools, each as a subprocess with an argument list, never through a shell. It
 never writes to the repository it checks and never runs code from it: no hooks, no build, no
-install. Arguments that start with `-` or hold a line break are refused before anything runs, so
+install. Its own git calls may not fetch, because that can run commands the repository's config
+names: in a partial clone (`git clone --filter`) with a needed object missing, the gate exits 2;
+run `git fetch --refetch --no-filter` there first. Arguments that start with `-` or hold a line break are refused before anything runs, so
 a branch or path name cannot become an option. A rules file in
 the repository is read from the base commit, so a branch cannot change the rules that judge it;
 [the Action's page](docs/action.md#rules-and-pull-requests) says what a pull request can still change.

@@ -120,17 +120,29 @@ def parse_rules(data, path):
 
 # --- git --------------------------------------------------------------------------------------
 
-def _git(repo, *args):
+def _run_git(repo, *args):
+    """One git run. It may not use any transport: fetching a missing object of a partial clone
+    runs commands that the repository's config names, such as remote.NAME.uploadpack. A missing
+    object is an error here, so that no caller takes it for a path or commit that is not there."""
     proc = subprocess.run(["git", "-C", repo] + list(args), stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE)
+                          stderr=subprocess.PIPE,
+                          env=dict(os.environ, LC_ALL="C", GIT_ALLOW_PROTOCOL="none"))
+    if proc.returncode != 0 and (b"promisor remote" in proc.stderr or (
+            b"transport '" in proc.stderr and b"not allowed" in proc.stderr)):
+        raise GateError('the repository is a partial clone and an object is missing; run '
+                        '"git fetch --refetch --no-filter" in it first')
+    return proc
+
+
+def _git(repo, *args):
+    proc = _run_git(repo, *args)
     if proc.returncode != 0:
         raise GateError("git %s: %s" % (args[0], proc.stderr.decode("utf-8", "replace").strip()))
     return proc.stdout
 
 
 def _commit(repo, ref):
-    proc = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet",
-                           "--end-of-options", ref + "^{commit}"], stdout=subprocess.PIPE)
+    proc = _run_git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}")
     if proc.returncode != 0:
         raise GateError("not a commit: %s" % ref)
     return proc.stdout.decode().strip()
@@ -145,16 +157,14 @@ def changed(repo, base_commit, ref_commit):
 
 def _blob(repo, commit, path):
     """The bytes of PATH at COMMIT, or None if it is not there."""
-    proc = subprocess.run(["git", "-C", repo, "show", "%s:%s" % (commit, path)],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = _run_git(repo, "show", "%s:%s" % (commit, path))
     return proc.stdout if proc.returncode == 0 else None
 
 
 def _inside(repo, path):
     """PATH relative to the top of REPO's working tree, with forward slashes, or None if it is
     outside. Symbolic links below the top are not followed: a branch can change them."""
-    proc = subprocess.run(["git", "-C", repo, "rev-parse", "--show-toplevel"],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = _run_git(repo, "rev-parse", "--show-toplevel")
     top = os.fsdecode(proc.stdout).rstrip("\r\n")
     if proc.returncode != 0 or not top:
         return None
