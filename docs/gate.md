@@ -105,7 +105,9 @@ copy outside the repository and name that copy.
 
 BASE's copy is the one at the tip of BASE, not at the merge base, so a branch started before the
 rules were tightened is judged by the current ones. A symbolic link inside the repository is not
-followed to a file REF has.
+followed to a file REF has. REF also counts as having FILE when it has it under a name that
+differs only in case or Unicode form (macOS and Windows open one as the other), or has a
+symbolic link or submodule in its place or above it.
 
 Change `name` or `version` when you change the rules: both, and the file's SHA-256, are in every
 gate result, so a verdict always says which rules gave it.
