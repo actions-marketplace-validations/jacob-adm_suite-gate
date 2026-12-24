@@ -463,12 +463,21 @@ def dumps(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def _valid_id(ident):
+    """Whether IDENT is an id JSON-RPC allows and JSON can write: text, a finite number or null."""
+    if isinstance(ident, (int, float)) and not isinstance(ident, bool):
+        return float("-inf") < ident < float("inf")
+    return ident is None or isinstance(ident, str)
+
+
 def handle(runner, msg):
     """The reply to one JSON-RPC message, or None for a notification (no id)."""
     if not isinstance(msg, dict):
         return _error(None, -32600, "not a JSON-RPC message")
     if "id" not in msg:
         return None
+    if not _valid_id(msg["id"]):
+        return _error(None, -32600, "id: text, a finite number or null is required")
     mid, method = msg["id"], msg.get("method")
     if method == "initialize":
         result = {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}},
