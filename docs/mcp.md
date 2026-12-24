@@ -73,7 +73,7 @@ A call that could not produce such an object is a tool error (`isError` true) wi
 text:
 
 - an argument that is missing, of the wrong type, or unknown, or a value that starts with `-`
-  (it could be read as an option) or holds a TAB, line break or NUL;
+  (it could be read as an option) or holds a TAB, line break, NUL or lone surrogate;
 - a `repo`, `dir` or `home` that is not a directory, or a file argument that is not a file;
 - a tool that is not installed (the message says how to install it), that is too old to print
   the format (it names the minimum version), or that prints an object that does not validate;
