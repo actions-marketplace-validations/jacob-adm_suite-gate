@@ -178,6 +178,48 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(proc.stderr, "suite-gate: not a commit: nope\n")
 
 
+class MissingObject(unittest.TestCase):
+    """A partial clone: git would run the remote's uploadpack command to fetch the object."""
+
+    def test_a_missing_lockfile_is_an_error_and_is_not_fetched(self):
+        with tempfile.TemporaryDirectory(prefix="suite-gate-partial-") as tmp:
+            root = os.path.realpath(tmp)
+            repo, cache, home = session_fixture.build_gate(root)
+            env = dict(session_fixture.env(home), PYTHONPATH=str(ROOT))
+            script, ran = (os.path.join(root, n).replace("\\", "/") for n in ("f", "ran"))
+            with open(script, "w", newline="\n") as handle:
+                handle.write("#!/bin/sh\ntouch '%s'\nexit 1\n" % ran)
+            os.chmod(script, 0o755)
+
+            def git(*args):
+                return subprocess.run(["git", "-C", repo] + list(args), env=env, check=True,
+                                      stdout=subprocess.PIPE, universal_newlines=True).stdout
+            for key, value in (("core.repositoryformatversion", "1"),
+                               ("extensions.partialClone", "o"), ("remote.o.promisor", "true"),
+                               ("remote.o.url", root), ("remote.o.uploadpack", script)):
+                git("config", key, value)
+            # Only the gate itself reads the lockfile, to hand both versions to release-drift.
+            rules = os.path.join(root, "rules.json")
+            with open(rules, "w") as handle:
+                json.dump({"format": "gate-rules/1", "name": "t", "version": 1, "checks": [
+                    {"tool": "release-drift", "for_each_changed": ["requirements[.]txt$"]}],
+                    "verdict": {"fail": ["high"], "warn": []}}, handle)
+            for ref in ("main", "deps"):
+                with self.subTest(ref):
+                    oid = git("rev-parse", ref + ":requirements.txt").strip()
+                    blob = os.path.join(repo, ".git", "objects", oid[:2], oid[2:])
+                    os.chmod(blob, 0o600)
+                    os.rename(blob, blob + ".kept")
+                    proc = subprocess.run(
+                        [sys.executable, "-m", "suite_gate", "gate", "--repo", repo, "--rules", rules,
+                         "--lockfile-cache", cache, "main", "deps"], env=env,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                    os.rename(blob + ".kept", blob)
+                    self.assertFalse(os.path.exists(ran), "the remote's uploadpack command ran")
+                    self.assertEqual((proc.returncode, proc.stdout), (2, ""))
+                    self.assertIn("partial clone", proc.stderr)
+
+
 def check(tool="git-surface", severities=(), exit=None, status="ran"):
     """A check entry holding a result with findings of SEVERITIES."""
     findings = [{"severity": s} for s in severities]
