@@ -23,6 +23,9 @@ high   git-surface.ci  ci modifies CI file .github/workflows/ci.yml  [.github/wo
 
 The first line is the verdict. Then one line per check: whether it ran, was skipped or failed
 to run, and why. Then each finding above `info`, most severe first, with its path and line.
+A control character in a path, ref name or message (a line break, an escape sequence, a
+bidirectional override) is shown as an escape such as `\n` or `\x1b`, so text from a branch
+cannot add a line of its own to the report or the CI log.
 
 <p align="center"><img src="diagrams/gate.svg" alt="How the gate picks its checks and reaches a verdict"></p>
 
