@@ -323,5 +323,26 @@ class Rules(unittest.TestCase):
         self.assertIn("must not start with '-'", str(ctx.exception))
 
 
+class UntrustedText(unittest.TestCase):
+    """Path names, ref names and tool messages come from the branch: the text report shows their
+    control characters as escapes, so none starts a line (a GitHub Actions workflow command such
+    as ::stop-commands::) or reaches the terminal as an escape sequence."""
+
+    def test_render_escapes_control_and_format_characters(self):
+        path = ".github/workflows/a\n::stop-commands::x\r\x1b]8;;https:e.invalid\x07b\u202e.yml"
+        finding = {"rule": "git-surface.ci", "severity": "high", "message": "adds " + path,
+                   "evidence": {"path": path}, "record": {}}
+        result = {"verdict": "fail", "ref": {"name": "evil"}, "base": {"name": "main"},
+                  "rules": {"name": "ci", "version": 1},
+                  "checks": [dict(check(), result={"findings": [finding], "errors": [], "exit": 1},
+                                  reason="changed: " + path)]}
+        text = gate.render(result)
+        self.assertEqual(len(text.splitlines()), 3, text)
+        self.assertFalse(any(line.startswith("::") for line in text.splitlines()))
+        for raw in ("\r", "\x1b", "\x07", "\u202e"):
+            self.assertNotIn(raw, text)
+        self.assertIn("a\\n::stop-commands::x\\r\\x1b]8;;https:e.invalid\\x07b\\u202e.yml", text)
+
+
 if __name__ == "__main__":
     unittest.main()

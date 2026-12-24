@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import unicodedata
 
-from .mcp import Runner, ToolError, _text
+from .mcp import Runner, ToolError, _text, printable
 
 FORMAT = "gate-result/1"
 RULES_FORMAT = "gate-rules/1"
@@ -474,4 +474,4 @@ def render(result):
             where += ":%d" % f["evidence"]["line"]
         lines.append("%-6s %s  %s%s" % (f["severity"], f["rule"], f["message"],
                                         "  [%s]" % where if where else ""))
-    return "\n".join(lines) + "\n"
+    return "\n".join(printable(line) for line in lines) + "\n"

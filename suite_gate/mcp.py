@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import unicodedata
 
 from . import __version__
 from .envelope import SEVERITIES, validate
@@ -89,6 +90,14 @@ def _pairs(args):
             raise ToolError("argument pairs: each pair is a list of two refs")
         out.append([_text({"pairs": r}, "pairs") for r in pair])
     return out
+
+
+def printable(line):
+    """LINE with each control, format or line-separator character (escape sequences, line breaks,
+    bidirectional overrides) written as a Python escape, so text from a branch or a tool cannot
+    start a line of its own, move the cursor or reorder what a terminal or CI log shows."""
+    return "".join(ch.encode("unicode_escape").decode("ascii")
+                   if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in line)
 
 
 # --- running a tool ---------------------------------------------------------------------------
