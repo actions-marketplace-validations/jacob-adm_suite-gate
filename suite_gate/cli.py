@@ -80,7 +80,7 @@ def main(argv=None):
     if args.command == "mcp":
         if args.timeout < 1:
             p.error("--timeout must be at least 1")
-        mcp.serve(mcp.Runner(args.timeout), sys.stdin, sys.stdout)
+        mcp.serve(mcp.Runner(args.timeout), sys.stdin.buffer, sys.stdout)
         return 0
     try:
         text = open(args.file, encoding="utf-8").read() if args.file else sys.stdin.read()
