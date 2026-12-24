@@ -52,6 +52,10 @@ def _text(args, key, required=True):
         raise ToolError("argument %s: must not start with '-'" % key)
     if any(ch in value for ch in "\n\r\t\0"):
         raise ToolError("argument %s: must not contain a TAB, line break or NUL" % key)
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ToolError("argument %s: must be valid Unicode text (no lone surrogate)" % key)
     return value
 
 
@@ -132,7 +136,7 @@ class Runner:
         code, out, err = self.run(argv, stdin, cwd)
         try:
             doc = json.loads(out.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             doc = None
         if not isinstance(doc, dict):
             detail = err.decode("utf-8", "replace").strip().splitlines()
