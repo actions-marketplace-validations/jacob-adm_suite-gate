@@ -83,7 +83,8 @@ as before.
   listed and whose severity is in `verdict.fail` warns instead of failing; it still counts and is
   annotated as a warning. Use it for a rule that is too noisy to fail on in your repository, and
   remove the rule from the list when it is not. Findings of other rules are unchanged.
-- Any other key, or a value of the wrong shape, is refused before anything runs (exit 2).
+- Any other key, a key given twice, or a value of the wrong shape, is refused before anything
+  runs (exit 2).
 
 ### Which copy of the rules file is used
 

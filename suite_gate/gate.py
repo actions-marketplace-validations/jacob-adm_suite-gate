@@ -58,11 +58,20 @@ def load_rules(path=None):
     return parse_rules(data, path) + (path,)
 
 
+def _object(pairs):
+    """A JSON object; a key given twice is refused, as a reader of the file may see the first."""
+    keys = [k for k, _ in pairs]
+    for key in keys:
+        if keys.count(key) > 1:
+            raise ValueError("key %s given twice" % json.dumps(key))
+    return dict(pairs)
+
+
 def parse_rules(data, path):
     """Check the bytes of a rules file, named PATH in errors; return (rules, their sha256)."""
     try:
-        rules = json.loads(data.decode("utf-8"))
-    except ValueError as exc:
+        rules = json.loads(data.decode("utf-8"), object_pairs_hook=_object)
+    except (ValueError, RecursionError) as exc:
         raise GateError("cannot read rules %s: %s" % (path, exc))
     if not isinstance(rules, dict):
         raise GateError("rules: not an object")

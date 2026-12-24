@@ -316,6 +316,17 @@ class Rules(unittest.TestCase):
                     gate.load_rules(self.write(rules))
                 self.assertIn(text, str(ctx.exception))
 
+    def test_a_key_given_twice_is_refused(self):
+        """json.loads keeps the last copy; a person reading the file may stop at the first."""
+        strict = json.loads(Path(gate.DEFAULT_RULES).read_text())
+        text = json.dumps(strict)[:-1] + ', "verdict": {"fail": [], "warn": []}}'
+        nested = json.dumps(strict).replace('"fail": [', '"fail": [], "fail": [', 1)
+        for data in (text, nested):
+            with self.subTest(data[-60:]):
+                with self.assertRaises(gate.GateError) as ctx:
+                    gate.parse_rules(data.encode(), "rules.json")
+                self.assertIn('key "', str(ctx.exception))
+
     def test_gate_through_mcp_reports_errors_as_tool_errors(self):
         with self.assertRaises(mcp.ToolError) as ctx:
             mcp.call(mcp.Runner(5), "gate", {"repo": tempfile.gettempdir(), "base": "main",
