@@ -465,7 +465,9 @@ def dumps(value):
 
 def handle(runner, msg):
     """The reply to one JSON-RPC message, or None for a notification (no id)."""
-    if not isinstance(msg, dict) or "id" not in msg:
+    if not isinstance(msg, dict):
+        return _error(None, -32600, "not a JSON-RPC message")
+    if "id" not in msg:
         return None
     mid, method = msg["id"], msg.get("method")
     if method == "initialize":
@@ -491,22 +493,33 @@ def handle(runner, msg):
         except ToolError as exc:
             result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
     else:
-        return {"jsonrpc": "2.0", "id": mid,
-                "error": {"code": -32601, "message": "method not found: %s" % method}}
+        return _error(mid, -32601, "method not found: %s" % method)
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
+def _error(mid, code, message):
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
+
+
+def answer(runner, line):
+    """The reply to one input line (bytes) as JSON text, or None if it needs none."""
+    try:
+        reply = handle(runner, json.loads(line.decode("utf-8")))
+    except ValueError as exc:
+        reply = _error(None, -32700, "parse error: %s" % exc)
+    return None if reply is None else dumps(reply)
+
+
 def serve(runner, stdin, stdout):
-    """Answer one JSON-RPC message per input line until end of input."""
+    """Answer one JSON-RPC message per line of STDIN, a binary stream, until it ends."""
     for raw in stdin:
         line = raw.strip()
         if not line:
             continue
         try:
-            reply = handle(runner, json.loads(line))
-        except ValueError as exc:
-            reply = {"jsonrpc": "2.0", "id": None,
-                     "error": {"code": -32700, "message": "parse error: %s" % exc}}
+            reply = answer(runner, line)
+        except RecursionError:  # reading the line, or quoting part of it in a reply
+            reply = dumps(_error(None, -32700, "parse error: nested too deeply"))
         if reply is not None:
-            stdout.write(dumps(reply) + "\n")
+            stdout.write(reply + "\n")
             stdout.flush()

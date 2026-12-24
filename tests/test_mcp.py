@@ -270,6 +270,24 @@ class Rules(unittest.TestCase):
         with self.assertRaises(mcp.ToolError):
             runner.audit("trust-path", argv)
 
+    def test_bad_lines_are_answered_and_the_next_request_still_is(self):
+        """Not UTF-8, nested too deeply, a method nested too deeply to quote, not an object."""
+        nested = b"[" * 100000 + b"]" * 100000
+        lines = [b'{"id": "\xff"}', b"[" * 100000,
+                 b'{"jsonrpc":"2.0","id":1,"method":' + nested + b"}", b"[1]",
+                 b'{"jsonrpc":"2.0","id":2,"method":"ping"}']
+        done = subprocess.run([sys.executable, "-m", "suite_gate", "mcp"],
+                              input=b"\n".join(lines) + b"\n",
+                              env=dict(os.environ, PYTHONPATH=str(ROOT)), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        *bad, last = [json.loads(line) for line in done.stdout.splitlines()]
+        codes = [answer["error"]["code"] for answer in bad]
+        self.assertEqual(codes[:2] + codes[3:], [-32700, -32700, -32600])
+        # A Python that can read and quote the nested method says it does not know it.
+        self.assertIn(codes[2], (-32700, -32601))
+        self.assertEqual(last, {"jsonrpc": "2.0", "id": 2, "result": {}})
+
     def test_timeout_is_a_tool_error(self):
         with self.assertRaises(mcp.ToolError) as ctx:
             mcp.Runner(1).run([sys.executable, "-c", "import time; time.sleep(5)"])
