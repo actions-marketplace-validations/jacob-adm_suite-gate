@@ -1,3 +1,3 @@
 -r requirements-tools.txt
-pr-merge-audit==2.3.0
+pr-merge-audit==2.4.0
 jsonschema
