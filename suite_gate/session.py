@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 
-from .mcp import Runner, ToolError
+from .mcp import Runner, ToolError, printable
 
 STATE_NAME = "session.snapshot"
 _SESSION_ID = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
@@ -71,11 +71,12 @@ def report(result, state):
         change = f["rule"].rsplit(".", 1)[-1]
         counts[change] = counts.get(change, 0) + 1
     if result["errors"]:
-        return "suite-gate session: %s\n" % "; ".join(e["message"] for e in result["errors"])
+        return "suite-gate session: %s\n" % printable("; ".join(e["message"]
+                                                               for e in result["errors"]))
     head = "suite-gate session: %d added, %d changed, %d removed since %s" % (
         counts["added"], counts["changed"], counts["removed"], state)
     lines = [head] + ["  %s" % f["message"] for f in result["findings"] if f["severity"] != "info"]
-    return "\n".join(lines) + "\n"
+    return "\n".join(printable(line) for line in lines) + "\n"
 
 
 def main(args, stdin=None, out=None, err=None, env=None):

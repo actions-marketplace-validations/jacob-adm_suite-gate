@@ -177,6 +177,22 @@ class Annotations(unittest.TestCase):
         self.assertIn("| medium | `t.x` | a \\| b | p:3 @ cccccccccccc |", text)
         self.assertIn("| t | ran (always runs) | 1 medium |", text)
 
+    def test_summary_cells_hold_no_line_ending(self):
+        """Markdown ends a line at a carriage return too; a path holding one would start a line
+        of the job summary, such as a heading that says the gate passed."""
+        path = "a\r## suite-gate: PASS\r\nb\nc"
+        result = {"verdict": "fail", "ref": {"name": "r", "commit": "a" * 40},
+                  "base": {"name": "b", "commit": "b" * 40},
+                  "rules": {"name": "ci", "version": 1},
+                  "checks": [{"tool": "t", "status": "ran", "reason": "changed: " + path,
+                              "result": {"errors": [], "findings": [
+                                  {"rule": "t.x", "severity": "high", "message": "adds " + path,
+                                   "evidence": {"path": path}}]}}]}
+        text = action.summary(result)
+        self.assertNotIn("\r", text)
+        self.assertEqual([line for line in text.splitlines() if line.startswith("## ")],
+                         ["## suite-gate: FAIL"])
+
 
 class ActionYml(unittest.TestCase):
     """action.yml follows the rules of the tested workflows: pinned actions, no expression in a

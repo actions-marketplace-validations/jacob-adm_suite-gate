@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import unicodedata
 
 from . import __version__
 from .envelope import SEVERITIES, validate
@@ -51,6 +52,10 @@ def _text(args, key, required=True):
         raise ToolError("argument %s: must not start with '-'" % key)
     if any(ch in value for ch in "\n\r\t\0"):
         raise ToolError("argument %s: must not contain a TAB, line break or NUL" % key)
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ToolError("argument %s: must be valid Unicode text (no lone surrogate)" % key)
     return value
 
 
@@ -91,6 +96,14 @@ def _pairs(args):
     return out
 
 
+def printable(line):
+    """LINE with each control, format or line-separator character (escape sequences, line breaks,
+    bidirectional overrides) written as a Python escape, so text from a branch or a tool cannot
+    start a line of its own, move the cursor or reorder what a terminal or CI log shows."""
+    return "".join(ch.encode("unicode_escape").decode("ascii")
+                   if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in line)
+
+
 # --- running a tool ---------------------------------------------------------------------------
 
 class Runner:
@@ -123,7 +136,7 @@ class Runner:
         code, out, err = self.run(argv, stdin, cwd)
         try:
             doc = json.loads(out.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             doc = None
         if not isinstance(doc, dict):
             detail = err.decode("utf-8", "replace").strip().splitlines()

@@ -137,6 +137,17 @@ class Rules(unittest.TestCase):
     def test_state_and_hook_are_exclusive(self):
         self.assertEqual(cli("save", "--state", "x", "--hook").returncode, 2)
 
+    def test_report_escapes_control_characters_in_file_names(self):
+        """A session can name a file it leaves behind; the report shows the name, not its effect."""
+        name = "~/Library/LaunchAgents/a\n  suite-gate session: 0 added\x1b[2K\x1b]0;t\x07.plist"
+        result = {"errors": [], "findings": [{
+            "rule": "glassbox.persist.added", "severity": "high",
+            "message": "Persistence point %s (autostart) was added since the snapshot" % name}]}
+        text = session.report(result, "s")
+        self.assertEqual(len(text.splitlines()), 2, text)
+        self.assertNotIn("\x1b", text)
+        self.assertIn("a\\n  suite-gate session: 0 added\\x1b[2K\\x1b]0;t\\x07.plist", text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -56,8 +56,8 @@ def annotations(result, rules):
 
 
 def _cell(text):
-    """Text for one Markdown table cell."""
-    return str(text).replace("|", "\\|").replace("\n", " ")
+    """Text for one Markdown table cell: no line ending (Markdown ends a line at CR or LF)."""
+    return str(text).replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def summary(result):
