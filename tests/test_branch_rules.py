@@ -107,6 +107,32 @@ class WhichRules(Repo):
         name, note = self.rules("before-rules", "link")
         self.assertEqual((name, note["used"]), ("default", "built-in"))
 
+    def test_a_name_that_differs_only_in_case_is_not_used(self):
+        """On macOS and Windows the file system opens CI/Gate-Rules.json as ci/gate-rules.json."""
+        for name in ("CI/Gate-Rules.json", "ci/gate-rule\u017f.json"):
+            with self.subTest(name):
+                branch = "case-%d" % len(self.git("branch", "--list").splitlines())
+                self.commit({name: LOOSE}, branch, "before-rules")
+                path, write = Path(self.repo, RULES), not Path(self.repo, RULES).exists()
+                if write:   # a case-sensitive file system: the file as macOS would show it
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(json.dumps(LOOSE))
+                name_used, note = self.rules("before-rules", branch)
+                if write:
+                    path.unlink()
+                self.assertEqual((name_used, note and note["used"]), ("default", "built-in"))
+
+    def test_a_file_in_a_submodule_the_branch_adds_is_not_used(self):
+        """A checkout with submodules fills ci/ from a repository the branch names."""
+        self.git("checkout", "-q", "-b", "sub", "before-rules")
+        commit = self.git("rev-parse", "HEAD")
+        self.git("update-index", "--add", "--cacheinfo", "160000,%s,ci" % commit)
+        self.git("commit", "-q", "-m", "submodule")
+        Path(self.repo, "ci").mkdir()
+        Path(self.repo, RULES).write_text(json.dumps(LOOSE))   # the submodule's file
+        name, note = self.rules("before-rules", "sub")
+        self.assertEqual((name, note and note["used"]), ("default", "built-in"))
+
     def test_the_callers_own_file_is_read_as_it_is(self):
         outside = os.path.join(self.tmp, "mine.json")
         untracked = os.path.join(self.repo, "mine.json")

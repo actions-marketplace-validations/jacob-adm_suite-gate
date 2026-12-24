@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import tempfile
+import unicodedata
 
 from .mcp import Runner, ToolError, _text
 
@@ -160,6 +161,20 @@ def _inside(repo, path):
         parts.append(tail)
 
 
+def _fold(path):
+    """PATH as a case- and normalization-insensitive file system (macOS, Windows) compares it."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+
+
+def _ref_has(ctx, path):
+    """True if REF has PATH, or a symbolic link or submodule above it, under a name the file
+    system may open as PATH: a checkout of REF could have put the file there."""
+    names = _git(ctx["repo"], "ls-tree", "-r", "-z", "--name-only", "--full-tree",
+                 ctx["ref_commit"]).decode("utf-8", "surrogateescape").split("\0")
+    want = _fold(path)
+    return any(want == n or want.startswith(n + "/") for n in (_fold(n) for n in names if n))
+
+
 def branch_rules(ctx, path, builtin="default"):
     """The rules to judge REF by: (rules, sha256, note).
 
@@ -181,9 +196,10 @@ def branch_rules(ctx, path, builtin="default"):
             note = {"path": rel, "used": "base", "message": "%s changes the gate's rules file %s; "
                     "the version at %s was used" % (ctx["ref"], rel, ctx["base"])}
         return rules, sha256, note
-    # In REF under this name, or reached through a symbolic link to a file REF has.
+    # In REF under this name or one the file system opens as it, below a link or submodule REF
+    # has, or reached through a symbolic link to a file REF has.
     real = _inside(ctx["repo"], os.path.realpath(path))
-    if not any(r and _blob(ctx["repo"], ctx["ref_commit"], r) is not None for r in (rel, real)):
+    if not any(r and _ref_has(ctx, r) for r in (rel, real)):
         return load_rules(path)[:2] + (None,)
     return load_rules(builtin)[:2] + ({
         "path": rel, "used": "built-in", "message": "the gate's rules file %s is not at %s; the "
